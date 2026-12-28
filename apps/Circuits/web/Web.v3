@@ -1,0 +1,50 @@
+// Copyright 2026 Virgil authors. All rights reserved.
+// See LICENSE for details of Apache 2.0 license.
+
+// The interface between the solver and the web page. The page calls {reset}, then {run}
+// repeatedly, and reads the current circuit's genes directly out of memory.
+
+import component demo {
+	// Called when the search finds a strictly better circuit.
+	def improved(generation: int, errors: int, gates: int);
+}
+
+var e: Evolution;
+
+def main(args: Array<string>) -> int {
+	return 0;
+}
+def reset(family: int, n: int, numNodes: int, seed: int) {
+	for (f in Family) if (f.tag == family) e = Evolution.new(Problem.new(f, n), numNodes, seed, Strategy.ACTIVE);
+	improved();
+}
+def run(generations: int) {
+	for (i < generations) if (e.step()) improved();
+}
+def improved() {
+	demo.improved(e.generation, e.current.errors, e.current.gates);
+}
+// The result is valid until the next call to {reset} or {run}.
+def genes() -> Pointer { return Pointer.atContents(e.current.genes); }
+def numGenes() -> int { return e.current.genes.length; }
+def numInputs() -> int { return e.problem.numInputs; }
+def numOutputs() -> int { return e.problem.numOutputs; }
+def generation() -> int { return e.generation; }
+def errors() -> int { return e.current.errors; }
+def gates() -> int { return e.current.gates; }
+def depth() -> int { return e.current.depth(); }
+def check() -> int { return e.current.check(e.problem); }
+def textbookGates() -> int { return e.problem.textbookGates(); }
+
+export reset;
+export run;
+export genes;
+export numGenes;
+export numInputs;
+export numOutputs;
+export generation;
+export errors;
+export gates;
+export depth;
+export check;
+export textbookGates;

@@ -1,0 +1,26 @@
+// Copyright 2026 Virgil authors. All rights reserved.
+// See LICENSE for details of Apache 2.0 license.
+
+// What a web page must provide to a Virgil program built with bin/compile-web.bash;
+// see web/virgil.js. Programs can declare further imports of their own.
+import component web {
+	def write(fd: int, buf: Pointer, len: int) -> int;
+	def error(ex: Pointer, exLen: int, msg: Pointer, msgLen: int);	// must throw
+	def ticks_us() -> int;
+}
+
+// The parts of {System} that make sense in a web page. Output goes to the console.
+component System {
+	def out = NativeFileStream.new(web.write, 1);
+	def err = NativeFileStream.new(web.write, 2);
+
+	def putc(ch: byte) { out.putc(ch); }
+	def puti(val: int) { out.putd(val); }
+	def puts(str: string) { out.puts(str); }
+	def ln() { out.ln(); }
+	def error(ex: string, msg: string) {
+		web.error(Pointer.atContents(ex), if(ex != null, ex.length), Pointer.atContents(msg), if(msg != null, msg.length));
+	}
+	def ticksUs() -> int { return web.ticks_us(); }
+	def ticksMs() -> int { return ticksUs() / 1000; }
+}

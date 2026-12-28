@@ -1,0 +1,112 @@
+// Copyright 2026 Virgil authors. All rights reserved.
+// See LICENSE for details of Apache 2.0 license.
+
+// Command-line driver: evolves a circuit for a fixed number of generations.
+def main(args: Array<string>) -> int {
+	if (args.length < 3) return usage("");
+	var problem = parseProblem(args[0]);
+	if (problem == null) return usage("invalid function");
+	var seed = Int.parse(args[1]), generations = Int.parse(args[2]);
+	var numNodes = if(args.length > 3, Int.parse(args[3]), 100);
+	if (numNodes < 1 || numNodes > 10000) return usage("invalid number of nodes");
+	var strategy = Strategy.ACTIVE;
+	if (args.length > 4) {
+		var found = false;
+		for (s in Strategy) if (equal(s.label, args[4])) {
+			strategy = s;
+			found = true;
+		}
+		if (!found) return usage("invalid strategy");
+	}
+
+	var e = Evolution.new(problem, numNodes, seed, strategy);
+	System.puts("generation errors gates\n");
+	report(e);
+	for (i < generations) if (e.step()) report(e);
+
+	var c = e.current, wrong = c.check(problem);
+	printCircuit(c);
+	put("generations=", generations);
+	put(" evaluations=", 1 + generations * e.LAMBDA);
+	put(" errors=", c.errors);
+	put(" gates=", c.gates);
+	put(" depth=", c.depth());
+	put(" textbook=", problem.textbookGates());
+	System.ln();
+	if (wrong != c.errors) {
+		put("CHECK FAILED: found errors=", wrong);
+		System.ln();
+		return 1;
+	}
+	System.puts(if(wrong == 0, "verified: correct for all inputs\n", "verified: not yet correct\n"));
+	return 0;
+}
+def usage(error: string) -> int {
+	if (error.length > 0) {
+		System.puts("Error: ");
+		System.puts(error);
+		System.ln();
+	}
+	System.puts("Usage: Circuits <function> <seed> <generations> [nodes=100] [active|point|random]\n");
+	System.puts("  functions: add1..add5, mul2..mul5, par2..par12, mux1..mux3\n");
+	return 1;
+}
+// Parses the name of a function, e.g. "mul3".
+def parseProblem(arg: string) -> Problem {
+	for (f in Family) {
+		var len = f.label.length;
+		if (arg.length <= len || !equal(f.label, Arrays.range(arg, 0, len))) continue;
+		var n = Int.parse(Arrays.range(arg, len, arg.length)), ok = false;
+		match (f) {
+			ADD => ok = n >= 1 && n <= 5;
+			MUL => ok = n >= 2 && n <= 5;
+			PARITY => ok = n >= 2 && n <= 12;
+			MUX => ok = n >= 1 && n <= 3;
+		}
+		if (ok) return Problem.new(f, n);
+	}
+	return null;
+}
+def equal(a: string, b: string) -> bool {
+	if (a.length != b.length) return false;
+	for (i < a.length) if (a[i] != b[i]) return false;
+	return true;
+}
+def put(name: string, val: int) {
+	System.puts(name);
+	System.puti(val);
+}
+def report(e: Evolution) {
+	System.puti(e.generation);
+	put(" ", e.current.errors);
+	put(" ", e.current.gates);
+	System.ln();
+}
+// Prints the active gates, with inputs named i0, i1... and nodes g0, g1...
+def printCircuit(c: Circuit) {
+	def GATES = ["and", "or", "xor", "not"];
+	for (i < c.numNodes) {
+		if (!c.active[i]) continue;
+		var gate = c.genes[3 * i];
+		put("g", i);
+		System.puts(" = ");
+		System.puts(GATES[gate]);
+		System.putc(' ');
+		putSignal(c, c.genes[3 * i + 1]);
+		if (gate != Gate.NOT) {
+			System.putc(' ');
+			putSignal(c, c.genes[3 * i + 2]);
+		}
+		System.ln();
+	}
+	for (i < c.numOutputs) {
+		put("out", i);
+		System.puts(" = ");
+		putSignal(c, c.genes[3 * c.numNodes + i]);
+		System.ln();
+	}
+}
+def putSignal(c: Circuit, s: int) {
+	if (s < c.numInputs) put("i", s);
+	else put("g", s - c.numInputs);
+}

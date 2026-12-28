@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Evolving circuits in Virgil</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink2: #666666; --grid: #e7e7e7; --edge: #d9d9d9; --hover: #f1f1f1;
+  --and: #257de0; --or: #f47230; --xor: #00b894; --not: #6a4ce2; --bad: #dc3c3d; --on: #f2a600; --off: #c9c9c9; --ok: #dcefe9;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink2: #9c9c9c; --grid: #303030; --edge: #3a3a3a; --hover: #242424;
+    --and: #338ced; --or: #e76624; --xor: #00a888; --not: #9887ef; --bad: #dc3c3d; --on: #f0b429; --off: #4a4a4a; --ok: #1d3a33;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; padding: 14px 16px 30px; background: var(--page); color: var(--ink); font: 14px/1.45 system-ui, sans-serif; }
+h1 { font-size: 20px; margin: 0; } h2 { font-size: 13px; font-weight: 600; margin: 0 0 6px; }
+p { margin: 4px 0 12px; color: var(--ink2); max-width: 80ch; }
+button, select, input { font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--edge); border-radius: 6px; padding: 4px 10px; }
+button { cursor: pointer; } button:hover { background: var(--hover); }
+#play { background: var(--ink); color: var(--surface); border-color: var(--ink); min-width: 74px; }
+:focus-visible { outline: 2px solid var(--and); outline-offset: 1px; }
+input[type=number] { width: 76px; } input[type=range] { padding: 0; width: 130px; vertical-align: middle; }
+.bar { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin-bottom: 12px; }
+.card { background: var(--surface); border: 1px solid var(--grid); border-radius: 10px; padding: 12px; }
+.main { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 12px; }
+.side { display: grid; gap: 12px; align-content: start; }
+.charts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 12px; }
+@media (max-width: 860px) { .main, .charts { grid-template-columns: minmax(0, 1fr); } }
+canvas { display: block; width: 100%; }
+#circuit { height: 500px; } .chart { height: 130px; } #truth { cursor: pointer; image-rendering: pixelated; }
+.stats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; } .stats b { display: block; font-size: 21px; font-weight: 600; } .stats span { color: var(--ink2); font-size: 12px; }
+#equation { font-size: 17px; font-weight: 600; min-height: 26px; } #equation small { font-weight: 400; color: var(--ink2); font-size: 13px; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--ink2); font-size: 12px; margin-top: 6px; } .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; }
+#message { color: var(--ink2); } .dim { color: var(--ink2); font-size: 12px; }
+</style>
+</head>
+<body>
+<h1>Evolving circuits</h1>
+<p>A circuit starts out as random gates. Each generation tries four random mutations and keeps the best circuit, first to get every answer right, then to use fewer gates. The search is a Virgil program compiled to WebAssembly.</p>
+<div class="bar">
+  <button id="play">Pause</button>
+  <button id="step" title="Run one generation">Step</button>
+  <button id="reset">Restart</button>
+  <label>Circuit <select id="target"></select></label>
+  <label>Seed <input id="seed" type="number" min="0" max="999999999" value="13"></label>
+  <button id="reseed">New seed</button>
+  <label title="How many gates the circuit can draw on; most are unused">Gate slots <input id="nodes" type="number" min="10" max="1000" value="100"></label>
+  <label>Speed <input id="speed" type="range" min="0" max="5" step="1" value="3"> <span id="speedText"></span></label>
+</div>
+<div class="main">
+  <div class="card">
+    <div id="equation" role="status"></div>
+    <canvas id="circuit" role="img" aria-label="The current circuit"></canvas>
+    <div class="legend">
+      <span><i style="background:var(--and)"></i>AND</span><span><i style="background:var(--or)"></i>OR</span><span><i style="background:var(--xor)"></i>XOR</span><span><i style="background:var(--not)"></i>NOT</span>
+      <span><i style="background:var(--on)"></i>wire carrying 1</span><span><i style="background:var(--off)"></i>wire carrying 0</span><span>Dots below are unused gates</span>
+    </div>
+  </div>
+  <div class="side">
+    <div class="card stats">
+      <div><b id="sGen">0</b><span>generations</span></div><div><b id="sRate">0</b><span>generations per second</span></div>
+      <div><b id="sErr">0</b><span id="sErrText">wrong bits</span></div><div><b id="sGates">0</b><span id="sGatesText">gates</span></div>
+      <div style="grid-column: 1 / 3" id="message"></div>
+    </div>
+    <div class="card">
+      <h2>Every possible input</h2>
+      <canvas id="truth" role="img" aria-label="Which inputs give the wrong answer"></canvas>
+      <div class="legend"><span><i style="background:var(--ok)"></i>right</span><span><i style="background:var(--bad)"></i>wrong (stronger: more bits)</span></div>
+      <div class="dim" id="truthText" style="margin-top:6px"></div>
+    </div>
+  </div>
+</div>
+<div class="charts">
+  <div class="card"><h2>Wrong bits</h2><canvas id="errChart" class="chart" role="img" aria-label="Wrong bits by generation"></canvas></div>
+  <div class="card"><h2>Gates in use</h2><canvas id="gateChart" class="chart" role="img" aria-label="Gates by generation"></canvas></div>
+</div>
+<script src="../../../web/virgil.js"></script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+const ADD = 0, MUL = 1, PARITY = 2, MUX = 3;       // as in Cgp.v3
+const TARGETS = [
+  ["add1", "1-bit adder", ADD, 1], ["add2", "2-bit adder", ADD, 2], ["add3", "3-bit adder", ADD, 3],
+  ["mul2", "2 × 2-bit multiplier", MUL, 2], ["mul3", "3 × 3-bit multiplier", MUL, 3], ["mul4", "4 × 4-bit multiplier (hard)", MUL, 4],
+  ["par4", "4-bit parity", PARITY, 4], ["par8", "8-bit parity", PARITY, 8], ["mux2", "4-way selector", MUX, 2], ["mux3", "8-way selector", MUX, 3],
+];
+const SPEEDS = [1, 10, 100, 1000, 10000, Infinity];  // generations per second
+const GATES = ["AND", "OR", "XOR", "NOT"];
+const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+let vm, target, circuit, history, playing = true, owed = 0, row = 0, pinned = false, rowSince = 0, rate = 0, colors = {};
+
+// ---------------------------------------------------------------- the problem
+const bits = (v, from, count) => (v >> from) & ((1 << count) - 1);
+function expected(r) {
+  const { family, n } = target;
+  if (family === ADD) return bits(r, 0, n) + bits(r, n, n) + bits(r, 2 * n, 1);
+  if (family === MUL) return bits(r, 0, n) * bits(r, n, n);
+  if (family === PARITY) { let p = 0; for (let i = 0; i < n; i++) p ^= bits(r, i, 1); return p; }
+  return bits(r, n + bits(r, 0, n), 1);
+}
+function question(r) {
+  const { family, n } = target;
+  if (family === ADD) return `${bits(r, 0, n)} + ${bits(r, n, n)}` + (bits(r, 2 * n, 1) ? " + 1 (carry)" : "");
+  if (family === MUL) return `${bits(r, 0, n)} × ${bits(r, n, n)}`;
+  const text = (from, count) => Array.from({ length: count }, (_, i) => bits(r, from + i, 1)).join("");
+  if (family === PARITY) return `Is the number of 1s in ${text(0, n)} odd?`;
+  return `Bit ${bits(r, 0, n)} of ${text(n, 1 << n)}`;
+}
+function inputName(i) {
+  const { family, n } = target;
+  if (family === PARITY) return "x" + i;
+  if (family === MUX) return i < n ? "s" + i : "d" + (i - n);
+  return i < n ? "a" + i : i < 2 * n ? "b" + (i - n) : "c";
+}
+
+// ---------------------------------------------------------------- the circuit
+// Copies the current circuit out of Wasm memory and works out which gates matter.
+function readCircuit() {
+  const genes = new Int32Array(vm.memory.buffer, vm.genes(), vm.numGenes()).slice();
+  const ni = vm.numInputs(), no = vm.numOutputs(), nn = (genes.length - no) / 3;
+  const outputs = [...genes.subarray(3 * nn)], active = new Uint8Array(ni + nn), depth = new Int32Array(ni + nn);
+  for (const o of outputs) active[o] = 1;
+  for (let i = nn - 1; i >= 0; i--) if (active[ni + i]) { active[genes[3 * i + 1]] = 1; if (genes[3 * i] !== 3) active[genes[3 * i + 2]] = 1; }
+  const nodes = [];
+  let levels = 0;
+  for (let i = 0; i < nn; i++) if (active[ni + i]) {
+    const gate = genes[3 * i], from = gate === 3 ? [genes[3 * i + 1]] : [genes[3 * i + 1], genes[3 * i + 2]];
+    depth[ni + i] = 1 + Math.max(...from.map(s => depth[s]));
+    levels = Math.max(levels, depth[ni + i]);
+    nodes.push({ id: ni + i, gate, from });
+  }
+  return { genes, ni, no, nn, outputs, active, depth, nodes, levels };
+}
+function simulate(c, r) {
+  const v = new Uint8Array(c.ni + c.nn);
+  for (let i = 0; i < c.ni; i++) v[i] = (r >> i) & 1;
+  for (const { id, gate, from: [a, b] } of c.nodes) v[id] = gate === 0 ? v[a] & v[b] : gate === 1 ? v[a] | v[b] : gate === 2 ? v[a] ^ v[b] : v[a] ^ 1;
+  return v;
+}
+const answer = (c, v) => c.outputs.reduce((t, s, i) => t | v[s] << i, 0);
+const popcount = x => { let n = 0; for (; x; x &= x - 1) n++; return n; };
+
+// Where things go, in units of the drawing area: columns by depth, and within each
+// column near the things they connect to, so that wires stay short.
+const places = new Map();        // what is drawn -> { x, y, tx, ty, a, ta }
+function layout(c, W, H) {
+  const strip = 34, h = H - strip, columns = Array.from({ length: c.levels + 2 }, () => []);
+  for (let i = 0; i < c.ni; i++) columns[0].push({ key: i, from: [], at: i });
+  for (const n of c.nodes) columns[c.depth[n.id]].push({ key: n.id, from: n.from, at: 0 });
+  c.outputs.forEach((s, i) => columns[c.levels + 1].push({ key: "o" + i, from: [s], at: i }));
+  const y = new Map(), uses = new Map(), spread = list => list.forEach((n, i) => y.set(n.key, (i + .5) / list.length));
+  for (const col of columns) for (const n of col) for (const f of n.from) uses.set(f, [...(uses.get(f) || []), n.key]);
+  const mean = keys => keys.reduce((t, k) => t + (y.get(k) ?? .5), 0) / keys.length;
+  spread(columns[0]); spread(columns[c.levels + 1]);
+  for (let pass = 0; pass < 4; pass++) {
+    const inner = columns.slice(1, -1);
+    if (pass % 2) inner.reverse();
+    for (const col of inner) {
+      for (const n of col) { const near = pass ? [...n.from, ...(uses.get(n.key) || [])] : n.from; n.at = mean(near); }
+      col.sort((p, q) => p.at - q.at || p.key - q.key);
+      spread(col);
+    }
+  }
+  const seen = new Set();
+  const put = (key, x, y, size) => {
+    seen.add(key);
+    const p = places.get(key);
+    if (p) Object.assign(p, { tx: x, ty: y, tsize: size }); else places.set(key, { x, y, size, tx: x, ty: y, tsize: size });
+  };
+  columns.forEach((col, i) => { for (const n of col) put(n.key, 34 + i / (c.levels + 1) * (W - 74), 8 + y.get(n.key) * (h - 16), 1); });
+  const gap = Math.min(12, (W - 20) / c.nn);
+  for (let i = 0; i < c.nn; i++) if (!c.active[c.ni + i]) put(c.ni + i, 10 + i * gap, H - 12, 0);
+  for (const key of places.keys()) if (!seen.has(key)) places.delete(key);
+  const crowd = Math.max(...columns.map(col => col.length));
+  c.box = Math.max(.4, Math.min(1, (h - 16) / crowd / 26, (W - 74) / (c.levels + 1) / 62));
+}
+
+// ---------------------------------------------------------------- drawing
+function prepare(canvas) {
+  const dpr = devicePixelRatio || 1, W = canvas.clientWidth, H = canvas.clientHeight, g = canvas.getContext("2d");
+  if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) { canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr); }
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, W, H);
+  return [g, W, H];
+}
+function drawCircuit(dt) {
+  const [g, W, H] = prepare($("circuit")), c = circuit;
+  if (c.laidOut !== W + "," + H) { layout(c, W, H); c.laidOut = W + "," + H; }
+  const k = reduced.matches ? 1 : 1 - Math.exp(-dt / 90);
+  for (const p of places.values()) { p.x += (p.tx - p.x) * k; p.y += (p.ty - p.y) * k; p.size += (p.tsize - p.size) * k; }
+  const v = simulate(c, row), want = expected(row), scale = c.box, bw = 40 * scale, bh = 20 * scale;
+  g.lineCap = "round";
+  const wire = (from, to, slot) => {
+    const a = places.get(from), b = places.get(to), on = v[from], x0 = a.x + (from < c.ni ? 12 : bw / 2), x1 = b.x - (typeof to === "string" ? 12 : bw / 2), mid = Math.max(14, (x1 - x0) / 2);
+    g.strokeStyle = on ? colors.on : colors.off; g.lineWidth = on ? 2 : 1.25;
+    g.beginPath(); g.moveTo(x0, a.y); g.bezierCurveTo(x0 + mid, a.y, x1 - mid, b.y + slot, x1, b.y + slot); g.stroke();
+  };
+  for (const on of [0, 1]) {     // live wires on top
+    for (const n of c.nodes) n.from.forEach((f, i) => { if (v[f] === on) wire(f, n.id, n.from.length === 1 ? 0 : (i ? 1 : -1) * bh / 4); });
+    c.outputs.forEach((s, i) => { if (v[s] === on) wire(s, "o" + i, 0); });
+  }
+  g.textAlign = "center"; g.textBaseline = "middle";
+  g.fillStyle = colors.off;
+  for (let i = 0; i < c.nn; i++) if (!c.active[c.ni + i]) { const p = places.get(c.ni + i); g.beginPath(); g.arc(p.x, p.y, 2.5 + p.size * 6, 0, 7); g.fill(); }
+  for (const n of c.nodes) {
+    const p = places.get(n.id), s = .25 + .75 * p.size, w = bw * s, h = bh * s;
+    g.fillStyle = colors[GATES[n.gate]];
+    g.beginPath(); g.roundRect(p.x - w / 2, p.y - h / 2, w, h, 5 * scale); g.fill();
+    if (h > 9) { g.fillStyle = "#fff"; g.font = `600 ${Math.round(11 * scale * s)}px system-ui, sans-serif`; g.fillText(GATES[n.gate], p.x, p.y + .5); }
+  }
+  const pin = (p, name, bit, side, wrong) => {
+    g.beginPath(); g.arc(p.x, p.y, 10, 0, 7); g.fillStyle = bit ? colors.on : colors.surface; g.fill();
+    g.lineWidth = wrong ? 3 : 1.5; g.strokeStyle = wrong ? colors.bad : bit ? colors.on : colors.off; g.stroke();
+    g.fillStyle = bit ? "#191919" : colors.ink; g.font = "600 11px system-ui, sans-serif"; g.fillText(bit, p.x, p.y + .5);
+    g.fillStyle = colors.ink2; g.font = "11px system-ui, sans-serif"; g.fillText(name + (wrong ? " ✗" : ""), p.x + side * 23, p.y + .5);
+  };
+  for (let i = 0; i < c.ni; i++) pin(places.get(i), inputName(i), v[i], -1, false);
+  c.outputs.forEach((s, i) => pin(places.get("o" + i), "y" + i, v[s], 1, v[s] !== (want >> i & 1)));
+  const got = answer(c, v), right = got === want, text = question(row);
+  const equation = `${text} ${text.endsWith("?") ? (got ? "yes" : "no") : "= " + got} ${right ? "✓" : "✗"}`;
+  if ($("equation").firstChild?.data !== equation || $("equation").dataset.right !== String(right)) {
+    $("equation").replaceChildren(equation, ...(right ? [] : [Object.assign(document.createElement("small"), { textContent: `  should be ${text.endsWith("?") ? (want ? "yes" : "no") : want}` })]));
+    $("equation").dataset.right = right;
+  }
+}
+// One cell per input combination. For arithmetic, columns are a and rows are b.
+const truthShape = () => { const { family, n } = target, ni = circuit.ni, across = family === ADD || family === MUL ? n : Math.floor(ni / 2); return [1 << across, 1 << (ni - across)]; };
+function drawTruth() {
+  const canvas = $("truth"), [cols, rows] = truthShape();
+  canvas.style.height = Math.min(256, Math.max(24, canvas.clientWidth * rows / cols)) + "px";
+  const [g, W, H] = prepare(canvas), w = W / cols, h = H / rows, gap = Math.min(w, h) > 5 ? 1 : 0;
+  circuit.wrong ??= Uint8Array.from({ length: cols * rows }, (_, r) => popcount(answer(circuit, simulate(circuit, r)) ^ expected(r)));
+  circuit.wrong.forEach((n, r) => {
+    const x = (r % cols) * w, y = Math.floor(r / cols) * h;
+    g.globalAlpha = 1; g.fillStyle = colors.ok;
+    if (n) { g.fillStyle = colors.surface; g.fillRect(x, y, w - gap, h - gap); g.fillStyle = colors.bad; g.globalAlpha = .35 + .65 * n / circuit.no; }
+    g.fillRect(x, y, w - gap, h - gap);
+  });
+  g.globalAlpha = 1; g.strokeStyle = colors.ink; g.lineWidth = 2;
+  g.strokeRect((row % cols) * w + 1, Math.floor(row / cols) * h + 1, Math.max(3, w - gap - 2), Math.max(3, h - gap - 2));
+  const wrong = circuit.wrong.reduce((t, n) => t + (n > 0), 0);
+  $("truthText").textContent = `${cols * rows - wrong} of ${cols * rows} right. ` + (pinned ? "Click the outlined cell to resume cycling." : "Click a cell to try that input.");
+}
+// Generations are on a logarithmic axis, since most improvements come early.
+function drawChart(canvas, key, color, reference) {
+  const [g, W, H] = prepare(canvas), left = 34, right = reference ? 74 : 12, top = 8, bottom = 20, last = Math.max(10, vm.generation());
+  const max = Math.max(1, reference || 0, ...history.map(p => p[key])) * 1.05;
+  const x = t => left + Math.log10(t + 1) / Math.log10(last + 1) * (W - left - right), y = v => top + (1 - v / max) * (H - top - bottom);
+  g.font = "11px system-ui, sans-serif"; g.textBaseline = "middle"; g.lineWidth = 1; g.strokeStyle = colors.grid; g.fillStyle = colors.ink2;
+  const raw = max / 3, p10 = 10 ** Math.floor(Math.log10(raw)), step = Math.max(1, [1, 2, 5, 10].find(m => m * p10 >= raw) * p10);
+  g.textAlign = "right";
+  for (let v = 0; v <= max; v += step) { g.beginPath(); g.moveTo(left, y(v)); g.lineTo(W - right, y(v)); g.stroke(); g.fillText(v, left - 6, y(v)); }
+  g.textAlign = "center";
+  for (let t = 1, end = -99; t <= last; t *= 10) if (x(t) - end > 34 && x(t) < W - right + 5) { end = x(t); g.fillText(t >= 1e6 ? t / 1e6 + "M" : t >= 1000 ? t / 1000 + "k" : t, end, H - 8); }
+  if (reference) {
+    g.strokeStyle = colors.ink2; g.lineWidth = 1.5; g.setLineDash([6, 4]); g.beginPath(); g.moveTo(left, y(reference)); g.lineTo(W - right, y(reference)); g.stroke(); g.setLineDash([]);
+    g.textAlign = "left"; g.fillText("textbook " + reference, W - right + 4, y(reference));
+  }
+  g.strokeStyle = color; g.lineWidth = 2; g.lineJoin = "round"; g.beginPath();
+  history.forEach((p, i) => { if (i) g.lineTo(x(p.t), y(history[i - 1][key])); g[i ? "lineTo" : "moveTo"](x(p.t), y(p[key])); });
+  g.lineTo(x(vm.generation()), y(history.at(-1)[key])); g.stroke();
+}
+function drawStats() {
+  const errors = vm.errors(), gates = vm.gates(), textbook = vm.textbookGates(), solved = history.find(p => p.errors === 0);
+  $("sGen").textContent = vm.generation().toLocaleString();
+  $("sRate").textContent = playing ? Math.round(rate).toLocaleString() : "0";
+  $("sErr").textContent = errors.toLocaleString(); $("sErrText").textContent = `wrong bits of ${(circuit.no << circuit.ni).toLocaleString()}`;
+  $("sGates").textContent = gates; $("sGatesText").textContent = `gates, ${circuit.levels} deep`;
+  $("message").textContent = !solved ? "Looking for a circuit that is always right."
+    : `Always right since generation ${solved.t.toLocaleString()}. ` + (gates < textbook ? `It uses fewer gates than the textbook design (${textbook}).` : gates === textbook ? `It matches the textbook design (${textbook} gates).` : `Now removing gates; the textbook design has ${textbook}.`);
+}
+
+// ---------------------------------------------------------------- running
+function reset() {
+  const [, , family, n] = TARGETS[$("target").selectedIndex];
+  target = { family, n };
+  history = []; places.clear(); row = 0; pinned = false; owed = 0; rate = 0;
+  const number = (id, low, high) => { const v = Math.max(low, Math.min(high, Math.floor(+$(id).value) || low)); $(id).value = v; return v; };
+  vm.reset(family, n, number("nodes", 10, 1000), number("seed", 0, 999999999));
+  circuit = readCircuit();
+  shownAt = 0;
+  const q = new URLSearchParams({ circuit: $("target").value, seed: $("seed").value, nodes: $("nodes").value });
+  try { window.history.replaceState(null, "", "?" + q); } catch { }
+}
+let shownAt = 0;
+function refresh(now) {      // the drawing follows the search at a readable pace
+  const c = readCircuit();
+  shownAt = now;
+  if (c.genes.length === circuit.genes.length && c.genes.every((g, i) => g === circuit.genes[i])) return;
+  circuit = c;
+}
+let then = 0;
+function frame(now) {
+  requestAnimationFrame(frame);
+  const dt = Math.min(100, now - then || 16), speed = SPEEDS[$("speed").value], before = vm.generation();
+  then = now;
+  if (playing) {
+    owed = speed === Infinity ? Infinity : Math.min(owed + speed * dt / 1000, speed);
+    const start = performance.now();      // leaves time to draw, however slow the machine
+    while (owed >= 1 && performance.now() - start < 11) { const n = Math.min(owed, 100) | 0; vm.run(n); owed -= n; }
+    rate += ((vm.generation() - before) / dt * 1000 - rate) * .05;
+  }
+  if (now - shownAt > 200) refresh(now);
+  if (!pinned && now - rowSince > 900) { rowSince = now; row = (row + 1 + Math.floor(Math.random() * ((1 << circuit.ni) - 1))) % (1 << circuit.ni); }
+  for (const [k, name] of Object.entries({ AND: "--and", OR: "--or", XOR: "--xor", NOT: "--not", on: "--on", off: "--off", ok: "--ok", bad: "--bad", ink: "--ink", ink2: "--ink2", grid: "--grid", surface: "--surface" })) colors[k] = css(name);
+  drawCircuit(dt);
+  drawTruth();
+  drawChart($("errChart"), "errors", colors.bad, 0);
+  drawChart($("gateChart"), "gates", colors.AND, vm.textbookGates());
+  drawStats();
+}
+function setPlaying(on) { playing = on; $("play").textContent = on ? "Pause" : "Play"; }
+const showSpeed = () => { const s = SPEEDS[$("speed").value]; owed = 0; $("speedText").textContent = s === Infinity ? "as fast as possible" : `${s.toLocaleString()} per second`; };
+
+$("target").append(...TARGETS.map(([id, name]) => new Option(name, id)));
+const query = new URLSearchParams(location.search);
+$("target").value = TARGETS.some(t => t[0] === query.get("circuit")) ? query.get("circuit") : "mul2";
+for (const k of ["seed", "nodes"]) if (query.has(k)) $(k).value = query.get(k);
+showSpeed();
+$("speed").oninput = showSpeed;
+$("play").onclick = () => setPlaying(!playing);
+$("step").onclick = () => { setPlaying(false); vm.run(1); refresh(performance.now()); };
+$("reset").onclick = $("target").onchange = $("nodes").onchange = $("seed").onchange = reset;
+$("reseed").onclick = () => { $("seed").value = Math.floor(Math.random() * 1e6); reset(); };
+$("truth").onclick = e => {
+  const [cols, rows] = truthShape(), r = Math.min(rows - 1, Math.floor(e.offsetY / $("truth").clientHeight * rows)) * cols + Math.min(cols - 1, Math.floor(e.offsetX / $("truth").clientWidth * cols));
+  pinned = !(pinned && r === row);
+  row = r; rowSince = performance.now();
+};
+loadVirgil("Circuits.wasm", { demo: { improved: (t, errors, gates) => { history.push({ t, errors, gates }); } } }).then(exports => {
+  vm = exports;
+  reset();
+  requestAnimationFrame(frame);
+}).catch(e => { $("equation").textContent = "Could not start: " + e.message; });
+</script>
+</body>
+</html>

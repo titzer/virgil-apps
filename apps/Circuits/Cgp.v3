@@ -1,0 +1,288 @@
+// Copyright 2026 Virgil authors. All rights reserved.
+// See LICENSE for details of Apache 2.0 license.
+
+// Evolves combinational logic circuits with Cartesian Genetic Programming (CGP).
+// This file has no dependencies on {System}, so that it can also be compiled to
+// a bare Wasm module for the web demo; see web/. All state is allocated up front.
+
+// The gates a node can compute.
+component Gate {
+	def AND = 0;
+	def OR = 1;
+	def XOR = 2;
+	def NOT = 3;	// ignores its second operand
+	def COUNT = 4;
+}
+
+// The families of functions to synthesize, each with a size parameter {n}.
+enum Family(label: string) {
+	ADD("add"),	// n-bit + n-bit + carry-in
+	MUL("mul"),	// n-bit * n-bit
+	PARITY("par"),	// exclusive-or of n bits
+	MUX("mux")	// n select bits choosing among 2^n data bits
+}
+
+// A function to synthesize and its complete truth table. Column {r} of the table is
+// the assignment that gives input {i} the value of bit {i} of {r}. Columns are packed
+// 64 to a word, so that one bitwise operation evaluates a gate on 64 assignments.
+class Problem(family: Family, n: int) {
+	def numInputs = countInputs(family, n);
+	def numOutputs = countOutputs(family, n);
+	def rows = 1 << byte.view(numInputs);
+	def words = (rows + 63) / 64;
+	def mask: u64 = if(rows >= 64, ~0ul, (1ul << byte.view(rows)) - 1);	// valid columns in a word
+	def inputs = Array<Array<u64>>.new(numInputs);
+	def outputs = Array<Array<u64>>.new(numOutputs);
+
+	new() {
+		for (i < numInputs) inputs[i] = Array<u64>.new(words);
+		for (i < numOutputs) outputs[i] = Array<u64>.new(words);
+		for (r < rows) {
+			var result = expected(r), w = r / 64, bit = 1ul << byte.view(r & 63);
+			for (i < numInputs) if (((r >> byte.view(i)) & 1) != 0) inputs[i][w] |= bit;
+			for (i < numOutputs) if (((result >> byte.view(i)) & 1) != 0) outputs[i][w] |= bit;
+		}
+	}
+	// The correct outputs, as an integer, for the inputs in the bits of {r}.
+	def expected(r: int) -> int {
+		var low = (1 << byte.view(n)) - 1, a = r & low, b = (r >> byte.view(n)) & low;
+		match (family) {
+			ADD => return a + b + (r >> byte.view(2 * n));
+			MUL => return a * b;
+			PARITY => {
+				var p = 0;
+				for (i < n) p ^= (r >> byte.view(i)) & 1;
+				return p;
+			}
+			MUX => return (r >> byte.view(n + a)) & 1;
+		}
+	}
+	// The number of gates in a textbook design.
+	def textbookGates() -> int {
+		match (family) {
+			ADD => return 5 * n;				// n full adders
+			MUL => return if(n == 1, 1, n * n + 2 * n + 5 * n * (n - 2));	// array multiplier
+			PARITY => return n - 1;
+			MUX => return 3 * ((1 << byte.view(n)) - 1);	// a tree of ((x ^ y) & s) ^ y
+		}
+	}
+}
+
+def countInputs(family: Family, n: int) -> int {
+	match (family) {
+		ADD => return 2 * n + 1;
+		MUL => return 2 * n;
+		PARITY => return n;
+		MUX => return n + (1 << byte.view(n));
+	}
+}
+def countOutputs(family: Family, n: int) -> int {
+	match (family) {
+		ADD => return n + 1;
+		MUL => return 2 * n;
+		PARITY => return 1;
+		MUX => return 1;
+	}
+}
+
+// A circuit: a list of nodes, each a gate whose operands are inputs or earlier nodes,
+// then the signals that drive the outputs. Signal {i} is input {i} if {i < numInputs},
+// and otherwise node {i - numInputs}. Only the nodes that outputs depend on are active;
+// the others cost nothing, but let mutations accumulate unseen.
+class Circuit(numInputs: int, numNodes: int, numOutputs: int) {
+	def genes = Array<int>.new(3 * numNodes + numOutputs);	// (gate, a, b)*, output*
+	def active = Array<bool>.new(numNodes);
+	var gates: int;		// number of active nodes
+	var errors: int;	// number of wrong bits in the truth table
+
+	def copyGenes(that: Circuit) {
+		for (i < genes.length) genes[i] = that.genes[i];
+	}
+	// The number of values that gene {g} can take.
+	def range(g: int) -> int {
+		if (g >= 3 * numNodes) return numInputs + numNodes;
+		if (g % 3 == 0) return Gate.COUNT;
+		return numInputs + g / 3;
+	}
+	// Whether gene {g} affects the outputs.
+	def isExpressed(g: int) -> bool {
+		if (g >= 3 * numNodes) return true;
+		var node = g / 3;
+		return active[node] && (g % 3 != 2 || genes[3 * node] != Gate.NOT);
+	}
+	def findActive() {
+		for (i < numNodes) active[i] = false;
+		for (i < numOutputs) markActive(genes[3 * numNodes + i]);
+		var count = 0;
+		for (i = numNodes - 1; i >= 0; i--) {
+			if (!active[i]) continue;
+			count++;
+			markActive(genes[3 * i + 1]);
+			if (genes[3 * i] != Gate.NOT) markActive(genes[3 * i + 2]);
+		}
+		gates = count;
+	}
+	private def markActive(signal: int) {
+		if (signal >= numInputs) active[signal - numInputs] = true;
+	}
+	// The most gates between any input and any output.
+	def depth() -> int {
+		var depths = Array<int>.new(numInputs + numNodes), max = 0;
+		for (i < numNodes) {
+			var a = depths[genes[3 * i + 1]], b = if(genes[3 * i] == Gate.NOT, 0, depths[genes[3 * i + 2]]);
+			depths[numInputs + i] = 1 + if(a > b, a, b);
+		}
+		for (i < numOutputs) {
+			var d = depths[genes[3 * numNodes + i]];
+			if (d > max) max = d;
+		}
+		return max;
+	}
+	// Checks this circuit without relying on anything the search uses to evaluate it:
+	// computes one assignment at a time and compares to the arithmetic result.
+	// Returns the number of wrong output bits, or -1 if the circuit is malformed.
+	def check(problem: Problem) -> int {
+		var signals = Array<bool>.new(numInputs + numNodes), wrong = 0;
+		for (g < genes.length) if (genes[g] < 0 || genes[g] >= range(g)) return -1;
+		for (r < problem.rows) {
+			for (i < numInputs) signals[i] = ((r >> byte.view(i)) & 1) != 0;
+			for (i < numNodes) {
+				var a = signals[genes[3 * i + 1]], b = signals[genes[3 * i + 2]], v: bool;
+				match (genes[3 * i]) {
+					Gate.AND => v = a && b;
+					Gate.OR => v = a || b;
+					Gate.XOR => v = a != b;
+					_ => v = !a;
+				}
+				signals[numInputs + i] = v;
+			}
+			var expected = problem.expected(r);
+			for (i < numOutputs) {
+				var bit = ((expected >> byte.view(i)) & 1) != 0;
+				if (signals[genes[3 * numNodes + i]] != bit) wrong++;
+			}
+		}
+		return wrong;
+	}
+}
+
+// How to produce a new circuit from the current one.
+enum Strategy(label: string) {
+	ACTIVE("active"),	// change random genes until one that is expressed changes
+	POINT("point"),		// change 2% of genes, expressed or not
+	RANDOM("random")	// baseline: ignore the current circuit and start afresh
+}
+
+// A (1 + LAMBDA) evolution strategy. Each generation makes LAMBDA mutants of the current
+// circuit and moves to the best if it is at least as good. Accepting equals is essential:
+// it allows drifting between equivalent circuits. Correctness comes first; once the
+// circuit is correct, fewer gates are better.
+class Evolution(problem: Problem, numNodes: int, seed: int, strategy: Strategy) {
+	def LAMBDA = 4;
+	def signals = Array<Array<u64>>.new(problem.numInputs + numNodes);
+	var current = newCircuit(problem, numNodes);
+	var generation: int;
+	private var best = newCircuit(problem, numNodes);
+	private var next = newCircuit(problem, numNodes);
+	private var random = u32.view(seed) * 2654435769u ^ 0x5bd1e995u;
+
+	new() {
+		if (random == 0) random = 1;
+		for (i < problem.numInputs) signals[i] = problem.inputs[i];
+		for (i = problem.numInputs; i < signals.length; i++) signals[i] = Array<u64>.new(problem.words);
+		randomize(current);
+		evaluate(current);
+	}
+	// Runs one generation, and returns {true} if it found a strictly better circuit.
+	def step() -> bool {
+		for (i < LAMBDA) {
+			if (strategy == Strategy.RANDOM) {
+				randomize(next);
+			} else {
+				next.copyGenes(current);
+				mutate(next);
+			}
+			evaluate(next);
+			if (i == 0 || score(next) <= score(best)) {
+				var t = best;
+				best = next;
+				next = t;
+			}
+		}
+		generation++;
+		var before = score(current), after = score(best);
+		if (after <= before) {
+			var t = current;
+			current = best;
+			best = t;
+		}
+		return after < before;
+	}
+	// Lower is better; every incorrect circuit is worse than every correct one.
+	private def score(c: Circuit) -> int {
+		return if(c.errors == 0, c.gates, numNodes + c.errors);
+	}
+	private def randomize(c: Circuit) {
+		for (g < c.genes.length) c.genes[g] = nextInt(c.range(g));
+	}
+	private def mutate(c: Circuit) {
+		if (strategy == Strategy.POINT) {
+			for (i < 1 + c.genes.length / 50) change(c, nextInt(c.genes.length));
+			return;
+		}
+		// {c} still has the genes of {current}, but its active nodes are stale.
+		while (true) {
+			var g = nextInt(c.genes.length);
+			change(c, g);
+			if (current.isExpressed(g)) return;
+		}
+	}
+	// Gives gene {g} a different value.
+	private def change(c: Circuit, g: int) {
+		var range = c.range(g);
+		if (range < 2) return;
+		var v = nextInt(range - 1);
+		c.genes[g] = if(v >= c.genes[g], v + 1, v);
+	}
+	private def evaluate(c: Circuit) {
+		c.findActive();
+		var genes = c.genes, numInputs = problem.numInputs;
+		for (i < numNodes) {
+			if (!c.active[i]) continue;
+			var a = signals[genes[3 * i + 1]], b = signals[genes[3 * i + 2]], r = signals[numInputs + i];
+			match (genes[3 * i]) {
+				Gate.AND => for (w < r.length) r[w] = a[w] & b[w];
+				Gate.OR => for (w < r.length) r[w] = a[w] | b[w];
+				Gate.XOR => for (w < r.length) r[w] = a[w] ^ b[w];
+				_ => for (w < r.length) r[w] = ~a[w];
+			}
+		}
+		var errors = 0;
+		for (i < problem.numOutputs) {
+			var actual = signals[genes[3 * numNodes + i]], expected = problem.outputs[i];
+			for (w < expected.length) errors += popcount((actual[w] ^ expected[w]) & problem.mask);
+		}
+		c.errors = errors;
+	}
+	// Returns a number from 0 to {max - 1}. (xorshift32)
+	private def nextInt(max: int) -> int {
+		var x = random;
+		x ^= x << 13;
+		x ^= x >> 17;
+		x ^= x << 5;
+		random = x;
+		return int.view((u64.view(x) * u32.view(max)) >> 32);
+	}
+}
+
+def newCircuit(problem: Problem, numNodes: int) -> Circuit {
+	return Circuit.new(problem.numInputs, numNodes, problem.numOutputs);
+}
+
+// Virgil has no primitive for this.
+def popcount(x: u64) -> int {
+	x = x - ((x >> 1) & 0x5555555555555555ul);
+	x = (x & 0x3333333333333333ul) + ((x >> 2) & 0x3333333333333333ul);
+	x = (x + (x >> 4)) & 0x0F0F0F0F0F0F0F0Ful;
+	return int.view((x * 0x0101010101010101ul) >> 56);
+}

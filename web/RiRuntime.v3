@@ -1,0 +1,21 @@
+// Copyright 2026 Virgil authors. All rights reserved.
+// See LICENSE for details of Apache 2.0 license.
+
+// The runtime interface for programs in web pages. The page must call the exported
+// {entry} once, which sets up the garbage collector and calls {main}, before any other export.
+component RiRuntime {
+	var gcInit: void -> void;
+	var gcCollect: (int, Pointer, Pointer) -> Pointer;
+
+	def init(argc: int) -> Array<string> {
+		if (gcInit != null) gcInit();
+		return [];
+	}
+	// Called from the generated allocation stub upon allocation failure.
+	def gc(size: int, ip: Pointer, sp: Pointer) -> Pointer {
+		return gcCollect(size, ip, sp);
+	}
+	def fatalException(ex: string, msg: string, ip: Pointer, sp: Pointer) {
+		System.error(ex, msg);
+	}
+}
