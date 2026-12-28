@@ -231,6 +231,10 @@ def run_benchmarks(opts, emit, control):
         labels[configs[0] + " (A/A)"] = configs[0]
     old, kept = results_without(opts.into, configs) if opts.into else ({"configs": [], "benchmarks": []}, [])
     replaced = [c + " (A/A)" for c in configs if c + " (A/A)" not in labels]
+    if opts.keep is not None:
+        dropped = [c["name"] for c in old["configs"] if c["name"].replace(" (A/A)", "") not in opts.keep.split(",") + configs]
+        replaced += dropped
+        kept = [r for r in kept if r.get("c") not in dropped]
     shown = {c["name"]: c for c in old["configs"] if c["name"] not in replaced}     # in the order of the old run
     if len(set(shown) | set(labels)) > MAX_CONFIGS:
         sys.exit("error: at most %d configurations" % MAX_CONFIGS)
@@ -470,6 +474,7 @@ class Session:
         with self.lock:
             same = [e for e in self.queue if entry["into"] and e["into"] == entry["into"]]
             if same:        # measure them together, interleaved
+                same[0]["keep"] = entry["keep"]
                 same[0]["configs"] += [c for c in entry["configs"] if c not in same[0]["configs"]]
                 return None
             self.queue.append(entry)
@@ -508,7 +513,7 @@ class Session:
             known = benchmarks()
             entry = {**entry, "params": meta["params"], "size": meta["size"],
                      "apps": [b["name"] for b in meta["benchmarks"] if b["name"] in known]}
-            args += ["--into", into]
+            args += ["--into", into, "--keep", ",".join(entry["keep"])]
         for k, v in entry["params"].items():
             args += ["--" + k, str(v)]
         if entry.get("aa"):
@@ -745,7 +750,8 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == "/api/rerun":
                 if q["run"] not in run_ids():
                     raise ValueError("no such run")
-                result = {"run": SESSION.submit({"into": q["run"], "configs": self.configs([q["config"]])})}
+                result = {"run": SESSION.submit({"into": q["run"], "configs": self.configs([q["config"]]),
+                                                 "keep": [str(c) for c in q["keep"]]})}
             elif self.path == "/api/more":
                 SESSION.send({"cmd": "more", "b": str(q["b"]), "n": max(1, min(1000, int(q["n"])))})
             elif self.path == "/api/cancel":
@@ -809,6 +815,7 @@ def main():
     p.add_argument("--aa", action="store_true", help="also compare the baseline with itself, as a sanity check")
     p.add_argument("--into", metavar="RUN", help="put the results in a copy of this .jsonl file, in place of "
                    "any it has for the same configurations")
+    p.add_argument("--keep", help="with --into, copy only these comma-separated configurations")
     p.add_argument("--out", help="results file, or - for stdout")
     p.add_argument("--control", action="store_true", help="take commands as JSON lines on stdin")
     p = sub.add_parser("serve")
