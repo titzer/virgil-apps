@@ -129,6 +129,16 @@ link_cmd wizeng "$WIZENG"
 link_cmd iwasm "$IWASM"
 D8=${D8:=$(which d8)}
 
+# the node runners need JavaScript loaders from the Virgil installation
+if [[ -L $CONFIG/node && -L $CONFIG/v3c ]]; then
+    VIRGIL_RT=$(dirname "$(readlink $CONFIG/v3c)")/../rt
+    for loader in wasm-wasi1-common/wasi.node.mjs wasm-wave/wave.node.js; do
+	if [[ -f $VIRGIL_RT/$loader ]]; then
+	    try_link $(cd $(dirname $VIRGIL_RT/$loader) && pwd)/$(basename $loader) $(basename $loader)
+	fi
+    done
+fi
+
 
 #############################################################################
 ## target=jar
