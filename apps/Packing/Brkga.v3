@@ -1,0 +1,345 @@
+// Copyright 2026 Virgil authors. All rights reserved.
+// See LICENSE for details of Apache 2.0 license.
+
+// Packs rectangles into a strip of fixed width, as short as possible, with a biased
+// random-key genetic algorithm (BRKGA). This file has no dependencies on {System}, so
+// that it can also be used by the web demo; see web/.
+//
+// Unlike a tuned packing program, this deliberately uses immutable rectangles and lists,
+// and so allocates (and discards) many small objects.
+
+// A rectangle. {x} and {w} are along the strip, {y} and {h} across it.
+class Rect(x: int, y: int, w: int, h: int) {
+	def right() -> int { return x + w; }
+	def top() -> int { return y + h; }
+	def area() -> int { return w * h; }
+	def overlaps(that: Rect) -> bool {
+		return x < that.right() && that.x < right() && y < that.top() && that.y < top();
+	}
+	def contains(that: Rect) -> bool {
+		return x <= that.x && y <= that.y && right() >= that.right() && top() >= that.top();
+	}
+}
+
+// Integer pseudo-random numbers (xorshift32), so that all targets get the same results.
+class Rng(seed: int) {
+	private var state = u32.view(seed) * 2654435769u ^ 0x5bd1e995u;
+	new() {
+		if (state == 0) state = 1;
+	}
+	def next() -> u32 {
+		var x = state;
+		x ^= x << 13;
+		x ^= x >> 17;
+		x ^= x << 5;
+		return state = x;
+	}
+	// Returns a number from 0 to {max - 1}.
+	def range(max: int) -> int {
+		return int.view((u64.view(next()) * u32.view(max)) >> 32);
+	}
+}
+
+// The items to pack. Each may be turned by 90 degrees.
+class Instance(items: Array<Rect>, width: int, bound: int, isOptimal: bool) {
+	// No packing is shorter than {bound}. If {isOptimal}, some packing is exactly that long.
+	def maxLength: int = totalLength(items);
+}
+def totalLength(items: Array<Rect>) -> int {
+	var sum = 0;
+	for (r in items) sum += if(r.w > r.h, r.w, r.h);
+	return sum;
+}
+component Instances {
+	def WIDTH = 200;
+	def LENGTH = 300;
+	def MIN_SIDE = 8;
+
+	// Cuts one large rectangle into {n} pieces, so that a perfect packing exists.
+	def cut(n: int, seed: int) -> Instance {
+		var rng = Rng.new(seed), pieces = Array<Rect>.new(n);
+		pieces[0] = Rect.new(0, 0, LENGTH, WIDTH);
+		for (count = 1; count < n; count++) {
+			// Cut the largest of three random pieces, usually across its longer side.
+			var pick = -1;
+			for (i < 3) {
+				var p = rng.range(count);
+				if (pick < 0 || pieces[p].area() > pieces[pick].area()) pick = p;
+			}
+			if (!canCut(pieces[pick])) {
+				pick = 0;
+				for (i < count) if (pieces[i].area() > pieces[pick].area()) pick = i;
+			}
+			var r = pieces[pick], alongX = r.w > r.h;
+			if (rng.range(4) == 0) alongX = !alongX;
+			if (alongX && r.w < 2 * MIN_SIDE) alongX = false;
+			if (!alongX && r.h < 2 * MIN_SIDE) alongX = true;
+			var side = if(alongX, r.w, r.h), at = MIN_SIDE + rng.range(side - 2 * MIN_SIDE + 1);
+			if (alongX) {
+				pieces[pick] = Rect.new(r.x, r.y, at, r.h);
+				pieces[count] = Rect.new(r.x + at, r.y, r.w - at, r.h);
+			} else {
+				pieces[pick] = Rect.new(r.x, r.y, r.w, at);
+				pieces[count] = Rect.new(r.x, r.y + at, r.w, r.h - at);
+			}
+		}
+		return Instance.new(scramble(pieces, rng), WIDTH, LENGTH, true);
+	}
+	private def canCut(r: Rect) -> bool {
+		return r.w >= 2 * MIN_SIDE || r.h >= 2 * MIN_SIDE;
+	}
+	// Makes {n} items with independent random sides; the best packing is unknown.
+	def random(n: int, seed: int) -> Instance {
+		var rng = Rng.new(seed), items = Array<Rect>.new(n), area = 0;
+		for (i < n) {
+			items[i] = Rect.new(0, 0, 10 + rng.range(61), 10 + rng.range(61));
+			area += items[i].area();
+		}
+		return Instance.new(items, WIDTH, (area + WIDTH - 1) / WIDTH, false);
+	}
+	// Forgets where pieces came from: shuffles, turns, and moves them to the origin.
+	private def scramble(pieces: Array<Rect>, rng: Rng) -> Array<Rect> {
+		for (i = pieces.length - 1; i >= 0; i--) {
+			var j = rng.range(i + 1), r = pieces[j];
+			pieces[j] = pieces[i];
+			pieces[i] = if(rng.range(2) == 0, Rect.new(0, 0, r.w, r.h), Rect.new(0, 0, r.h, r.w));
+		}
+		return pieces;
+	}
+}
+
+// A complete packing: where each item went, and the order in which they were placed.
+class Packing(instance: Instance, placed: Array<Rect>, order: Array<int>) {
+	def length = maxRight(placed);
+	// Lower is better: first the length, and then how far to the right the items lie on
+	// average, which distinguishes packings of equal length by their room to improve.
+	def score = (long.view(length) << 40) + moment(placed);
+
+	// Checks this packing using nothing but the definition of the problem. Returns {null}
+	// if it is valid and otherwise the reason that it is not.
+	def check() -> string {
+		var items = instance.items;
+		if (placed.length != items.length) return "wrong number of items";
+		var longest = 0;
+		for (i < items.length) {
+			var p = placed[i], r = items[i];
+			if (p == null) return "missing item";
+			if (!(p.w == r.w && p.h == r.h) && !(p.w == r.h && p.h == r.w)) return "item changed size";
+			if (p.x < 0 || p.y < 0 || p.y + p.h > instance.width) return "item outside the strip";
+			for (j < i) {
+				var q = placed[j];
+				if (p.x < q.x + q.w && q.x < p.x + p.w && p.y < q.y + q.h && q.y < p.y + p.h) return "items overlap";
+			}
+			if (p.x + p.w > longest) longest = p.x + p.w;
+		}
+		if (longest != length) return "wrong length";
+		if (length < instance.bound) return "shorter than is possible";
+		return null;
+	}
+}
+def maxRight(rects: Array<Rect>) -> int {
+	var max = 0;
+	for (r in rects) if (r.right() > max) max = r.right();
+	return max;
+}
+def moment(rects: Array<Rect>) -> long {
+	var sum = 0L;
+	for (r in rects) sum += long.view(r.area()) * (2 * r.x + r.w);
+	return sum;
+}
+
+// An immutable list of empty rectangles.
+class FreeList(head: Rect, tail: FreeList) { }
+
+// Turns keys into packings. The free space is a list of all maximal empty rectangles,
+// which overlap each other.
+component Decoder {
+	def KEYS = 3;	// per item: when to place it, by which rule, and which way around
+
+	def decode(instance: Instance, keys: Array<u32>) -> Packing {
+		var items = instance.items, n = items.length;
+		var order = sortByKey(keys, n);
+		var placed = Array<Rect>.new(n);
+		var free = FreeList.new(Rect.new(0, 0, instance.maxLength, instance.width), null);
+		var length = 0;
+		for (i in order) {
+			var r = items[i], half = 0x80000000u;
+			var turned = keys[2 * n + i] >= half, tight = keys[n + i] >= half;
+			var p = place(free, if(turned, r.h, r.w), if(turned, r.w, r.h), tight, length);
+			if (p == null) p = place(free, if(turned, r.w, r.h), if(turned, r.h, r.w), tight, length);
+			placed[i] = p;
+			if (p.right() > length) length = p.right();
+			free = subtract(free, p);
+		}
+		return Packing.new(instance, placed, order);
+	}
+	// Chooses a corner of a free rectangle for a {w} x {h} item. The {tight} rule picks
+	// the snuggest space that does not lengthen the packing, if any; the other rule, and
+	// the fallback, is the leftmost position. Returns {null} if the item does not fit.
+	private def place(free: FreeList, w: int, h: int, tight: bool, length: int) -> Rect {
+		var best: Rect, bestCost = int.max;
+		if (tight) {
+			for (l = free; l != null; l = l.tail) {
+				var f = l.head, dx = f.w - w, dy = f.h - h;
+				if (dx < 0 || dy < 0 || f.x + w > length) continue;
+				var limit = length - f.x - w;
+				if (limit < dx) dx = limit;
+				var cost = if(dx < dy, dx, dy);
+				if (cost < bestCost || (cost == bestCost && isBefore(f, best))) {
+					best = f;
+					bestCost = cost;
+				}
+			}
+		}
+		if (best == null) {
+			for (l = free; l != null; l = l.tail) {
+				var f = l.head;
+				if (f.w >= w && f.h >= h && (best == null || isBefore(f, best))) best = f;
+			}
+		}
+		return if(best != null, Rect.new(best.x, best.y, w, h));
+	}
+	private def isBefore(a: Rect, b: Rect) -> bool {
+		return a.x < b.x || (a.x == b.x && a.y < b.y);
+	}
+	// Removes {p} from the free space.
+	private def subtract(free: FreeList, p: Rect) -> FreeList {
+		var kept: FreeList, pieces: FreeList;
+		for (l = free; l != null; l = l.tail) {
+			var f = l.head;
+			if (!f.overlaps(p)) {
+				kept = FreeList.new(f, kept);
+				continue;
+			}
+			if (p.x > f.x) pieces = FreeList.new(Rect.new(f.x, f.y, p.x - f.x, f.h), pieces);
+			if (p.right() < f.right()) pieces = FreeList.new(Rect.new(p.right(), f.y, f.right() - p.right(), f.h), pieces);
+			if (p.y > f.y) pieces = FreeList.new(Rect.new(f.x, f.y, f.w, p.y - f.y), pieces);
+			if (p.top() < f.top()) pieces = FreeList.new(Rect.new(f.x, p.top(), f.w, f.top() - p.top()), pieces);
+		}
+		// Keep only the pieces that are maximal; those of equal extent, once. No piece can
+		// contain a kept rectangle, because it would have been contained before the cut.
+		var result = kept;
+		for (l = pieces; l != null; l = l.tail) {
+			if (isContained(l.head, kept) || isContained(l.head, l.tail)) continue;
+			if (isStrictlyContained(l.head, pieces)) continue;
+			result = FreeList.new(l.head, result);
+		}
+		return result;
+	}
+	private def isContained(r: Rect, list: FreeList) -> bool {
+		for (l = list; l != null; l = l.tail) if (l.head.contains(r)) return true;
+		return false;
+	}
+	private def isStrictlyContained(r: Rect, list: FreeList) -> bool {
+		for (l = list; l != null; l = l.tail) if (l.head.contains(r) && !r.contains(l.head)) return true;
+		return false;
+	}
+	// Returns 0 to {n - 1} in increasing order of key, by merge sort; equal keys keep their order.
+	private def sortByKey(keys: Array<u32>, n: int) -> Array<int> {
+		var from = Array<int>.new(n), to = Array<int>.new(n);
+		for (i < n) from[i] = i;
+		for (size = 1; size < n; size *= 2) {
+			for (start = 0; start < n; start += 2 * size) {
+				var mid = min(start + size, n), end = min(mid + size, n), i = start, j = mid;
+				for (k = start; k < end; k++) {
+					if (i < mid && (j >= end || keys[from[i]] <= keys[from[j]])) to[k] = from[i++];
+					else to[k] = from[j++];
+				}
+			}
+			var t = from;
+			from = to;
+			to = t;
+		}
+		return from;
+	}
+	private def min(a: int, b: int) -> int { return if(a < b, a, b); }
+
+	// A simple non-evolutionary packing, for comparison: largest items first.
+	def greedy(instance: Instance) -> Packing {
+		var n = instance.items.length, best: Packing;
+		for (choice < 4) {
+			var keys = Array<u32>.new(KEYS * n);
+			for (i < n) {
+				var r = instance.items[i], long = if(r.w > r.h, r.w, r.h);
+				keys[i] = u32.max - u32.view(if((choice & 1) == 0, r.area(), long));
+				keys[2 * n + i] = if((r.w > r.h) == ((choice & 2) == 0), u32.max);
+			}
+			var p = decode(instance, keys);
+			if (best == null || p.score < best.score) best = p;
+		}
+		return best;
+	}
+}
+
+class Individual(keys: Array<u32>, decoded: Packing) { }
+
+// How to produce each generation.
+enum Strategy(label: string) {
+	BRKGA("brkga"),		// elites, mutants, and biased crossover
+	RANDOM("random")	// baseline: keep the elites, and make everything else at random
+}
+
+// Evolves a population, kept sorted from best to worst.
+class Evolution(instance: Instance, size: int, seed: int, strategy: Strategy) {
+	def rng = Rng.new(seed);
+	def numElites = if(size >= 10, size / 10, 1);
+	def numMutants = if(strategy == Strategy.RANDOM, size - numElites, size * 15 / 100);
+	def ELITE_BIAS = 70;	// percent of keys inherited from the elite parent
+	var population = Array<Individual>.new(size);
+	var generation: int;
+	var evaluations: int;
+
+	new() {
+		for (i < size) population[i] = newRandom();
+		population = sort(population);
+	}
+	def best() -> Packing { return population[0].decoded; }
+
+	// Runs one generation, and returns {true} if it found a better packing.
+	def step() -> bool {
+		// Only distinct packings breed; otherwise, copies of the best one soon take over.
+		var parents = distinct(), before = best().score;
+		var elites = if(numElites < parents.length, numElites, (parents.length + 1) / 2);
+		var next = Array<Individual>.new(size);
+		for (i < size) {
+			if (i < elites) next[i] = parents[i];
+			else if (i < numElites + numMutants || parents.length < 2) next[i] = newRandom();
+			else next[i] = cross(parents[rng.range(elites)], parents[elites + rng.range(parents.length - elites)]);
+		}
+		population = sort(next);
+		generation++;
+		return best().score < before;
+	}
+	// Returns the population without those that score the same as another.
+	private def distinct() -> Array<Individual> {
+		var r = Array<Individual>.new(size), count = 0;
+		for (p in population) {
+			if (count == 0 || r[count - 1].decoded.score != p.decoded.score) r[count++] = p;
+		}
+		return Arrays.range(r, 0, count);
+	}
+	private def newRandom() -> Individual {
+		evaluations++;
+		var keys = Array<u32>.new(Decoder.KEYS * instance.items.length);
+		for (i < keys.length) keys[i] = rng.next();
+		return Individual.new(keys, Decoder.decode(instance, keys));
+	}
+	private def cross(elite: Individual, other: Individual) -> Individual {
+		evaluations++;
+		var keys = Array<u32>.new(elite.keys.length);
+		for (i < keys.length) keys[i] = if(rng.range(100) < ELITE_BIAS, elite.keys[i], other.keys[i]);
+		return Individual.new(keys, Decoder.decode(instance, keys));
+	}
+	// Merge sort, best first.
+	private def sort(a: Array<Individual>) -> Array<Individual> {
+		if (a.length < 2) return a;
+		var mid = a.length / 2, i = 0, j = 0;
+		var left = sort(Arrays.range(a, 0, mid)), right = sort(Arrays.range(a, mid, a.length));
+		var r = Array<Individual>.new(a.length);
+		for (k < r.length) {
+			if (i < left.length && (j >= right.length || left[i].decoded.score <= right[j].decoded.score)) r[k] = left[i++];
+			else r[k] = right[j++];
+		}
+		return r;
+	}
+}

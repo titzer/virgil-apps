@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Evolving packings in Virgil</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink2: #666666; --grid: #e7e7e7; --edge: #d9d9d9; --hover: #f1f1f1;
+  --c0: #257de0; --c1: #f47230; --c2: #00b894; --c3: #f2a600; --c4: #ee7fac; --c5: #008a17; --c6: #6a4ce2; --c7: #ec4647; --empty: #ececec;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink2: #9c9c9c; --grid: #303030; --edge: #3a3a3a; --hover: #242424;
+    --c0: #338ced; --c1: #e76624; --c2: #00a888; --c3: #d28e05; --c4: #e24d8b; --c5: #0aac23; --c6: #9887ef; --c7: #eb6263; --empty: #2a2a2a;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; padding: 14px 16px 30px; background: var(--page); color: var(--ink); font: 14px/1.45 system-ui, sans-serif; }
+h1 { font-size: 20px; margin: 0; } h2 { font-size: 13px; font-weight: 600; margin: 0 0 6px; } h2 small { font-weight: 400; font-size: 12px; color: var(--ink2); }
+p { margin: 4px 0 12px; color: var(--ink2); max-width: 80ch; }
+button, select, input { font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--edge); border-radius: 6px; padding: 4px 10px; }
+button { cursor: pointer; } button:hover { background: var(--hover); }
+#play { background: var(--ink); color: var(--surface); border-color: var(--ink); min-width: 74px; }
+:focus-visible { outline: 2px solid var(--c0); outline-offset: 1px; }
+input[type=number] { width: 76px; } input[type=range] { padding: 0; width: 110px; vertical-align: middle; }
+.bar { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin-bottom: 12px; }
+.card { background: var(--surface); border: 1px solid var(--grid); border-radius: 10px; padding: 12px; min-width: 0; }
+.stats { display: flex; flex-wrap: wrap; gap: 6px 30px; align-items: baseline; margin-bottom: 10px; } .stats b { font-size: 21px; font-weight: 600; margin-right: 5px; } .stats span { color: var(--ink2); font-size: 12px; }
+#message { min-height: 21px; margin-bottom: 8px; }
+.top { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 12px; margin-bottom: 12px; }
+.charts { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+@media (max-width: 860px) { .top { grid-template-columns: minmax(0, 1fr); } }
+canvas { display: block; width: 100%; } .chart { height: 190px; }
+#population { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px 14px; }
+#population div { color: var(--ink2); font-size: 12px; }
+</style>
+</head>
+<body>
+<h1>Evolving packings</h1>
+<p>Fit every rectangle into the shortest possible strip. Each packing is made from a list of random numbers that say which rectangle goes next, by which rule and which way around. The best lists survive and mix with others. The search is a Virgil program compiled to WebAssembly.</p>
+<div class="bar">
+  <button id="play">Pause</button>
+  <button id="step" title="Run one generation">Step</button>
+  <button id="reset">Restart</button>
+  <button id="replay" title="Place the rectangles one at a time">Show the order</button>
+  <label>Puzzle <select id="kind"><option value="cut">Cut-up rectangle</option><option value="random">Random rectangles</option></select></label>
+  <label>Rectangles <input id="items" type="number" min="4" max="100" value="15"></label>
+  <label>Seed <input id="seed" type="number" min="0" max="999999999" value="1"></label>
+  <button id="reseed">New puzzle</button>
+  <label>Population <input id="size" type="number" min="20" max="2000" value="300"></label>
+  <label>Speed <input id="speed" type="range" min="0" max="4" step="1" value="2"> <span id="speedText"></span></label>
+</div>
+<div class="top">
+<div class="card">
+  <div class="stats">
+    <div><b id="sLength">0</b><span id="sLengthText">long</span></div>
+    <div><b id="sWaste">0%</b><span>wasted space</span></div>
+    <div><b id="sGen">0</b><span>generations</span></div>
+    <div><b id="sTried">0</b><span>packings tried</span></div>
+  </div>
+  <div id="message" role="status"></div>
+  <canvas id="strip" role="img" aria-label="The best packing so far"></canvas>
+</div>
+<div class="charts">
+  <div class="card"><h2>Length by generation</h2><canvas id="chart" class="chart" role="img" aria-label="Best and median length by generation"></canvas></div>
+  <div class="card"><h2>Without evolution <small id="greedyText"></small></h2><canvas id="greedy" role="img" aria-label="The packing made by placing the biggest rectangles first"></canvas></div>
+</div>
+</div>
+<div class="card">
+  <h2>The population, from best to worst <small id="popText"></small></h2>
+  <div id="population"></div>
+</div>
+<script src="../../../web/virgil.js"></script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+const SPEEDS = [1, 5, 20, 100, Infinity];        // generations per second
+const NAMES = ["--empty", "--surface", "--ink", "--ink2", "--grid", "--c0", "--c1", "--c2", "--c3", "--c4", "--c5", "--c6", "--c7"];
+const THUMBS = 12;
+
+let vm, puzzle, best, greedy, shown, trace, colors = {}, playing = true, owed = 0, then = 0, thumbsAt = 0, replayAt = null, extent = 1, widest = 1;
+
+// Copies a packing out of Wasm memory.
+function read(rank) {
+  const n = puzzle.n, a = new Int32Array(vm.memory.buffer, vm.view(rank), 1 + 5 * n).slice();
+  const items = Array.from({ length: n }, (_, i) => ({ x: a[1 + 4 * i], y: a[2 + 4 * i], w: a[3 + 4 * i], h: a[4 + 4 * i] }));
+  return { length: a[0], items, order: [...a.subarray(1 + 4 * n)] };
+}
+function prepare(canvas, height) {
+  if (height) canvas.style.height = height + "px";
+  const dpr = devicePixelRatio || 1, W = canvas.clientWidth, H = canvas.clientHeight, g = canvas.getContext("2d");
+  if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) { canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr); }
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, W, H);
+  return [g, W, H];
+}
+// Colors only tell neighbors apart; numbers identify the rectangles.
+const colorOf = i => colors["--c" + i % 8];
+function drawItems(g, items, scale, labels, visible) {
+  items.forEach((r, i) => {
+    if (visible && !visible.has(i)) return;
+    const gap = Math.min(1, scale * .5), w = r.w * scale - gap, h = r.h * scale - gap;
+    g.fillStyle = colorOf(i);
+    g.beginPath(); g.roundRect(r.x * scale + gap / 2, r.y * scale + gap / 2, Math.max(.5, w), Math.max(.5, h), Math.min(3, scale * 2)); g.fill();
+    if (labels && w > 17 && h > 13) { g.fillStyle = i % 8 === 3 ? "#191919" : "#fff"; g.fillText(i + 1, (r.x + r.w / 2) * scale, (r.y + r.h / 2) * scale + .5); }
+  });
+}
+function drawStrip(now, dt) {
+  const canvas = $("strip"), foot = 22, scale = Math.min((canvas.clientWidth - 34) / extent, 3), [g, W, H] = prepare(canvas, puzzle.width * scale + foot);
+  const k = reduced.matches ? 1 : 1 - Math.exp(-dt / 110);
+  best.items.forEach((t, i) => { const s = shown[i]; for (const f of ["x", "y", "w", "h"]) s[f] += (t[f] - s[f]) * k; });
+  let visible = null;
+  if (replayAt !== null) {
+    const count = Math.floor((now - replayAt) / Math.max(60, 3500 / puzzle.n));
+    visible = new Set(best.order.slice(0, count));
+    if (count > puzzle.n + 6) replayAt = null;
+  }
+  g.fillStyle = colors["--empty"]; g.fillRect(0, 0, best.length * scale, puzzle.width * scale);
+  g.font = "600 11px system-ui, sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
+  drawItems(g, shown, scale, true, visible);
+  const h = puzzle.width * scale, mark = (at, text, dash, side) => {
+    g.strokeStyle = dash ? colors["--ink2"] : colors["--ink"]; g.lineWidth = 1.5; g.setLineDash(dash ? [6, 4] : []);
+    g.beginPath(); g.moveTo(at * scale, 0); g.lineTo(at * scale, h + 6); g.stroke(); g.setLineDash([]);
+    g.font = "12px system-ui, sans-serif"; g.fillStyle = colors["--ink2"]; g.textAlign = side; g.fillText(text, at * scale + (side === "right" ? -5 : 5), h + 13);
+  };
+  if (best.length > puzzle.bound) mark(puzzle.bound, `${puzzle.cut ? "perfect" : "no better than"} ${puzzle.bound}`, true, "right");
+  mark(best.length, best.length + (best.length === puzzle.bound ? " (perfect)" : ""), false, "left");
+}
+function drawSmall(canvas, p, longest) {
+  const scale = canvas.clientWidth / Math.max(longest, p.length), [g] = prepare(canvas, puzzle.width * scale);
+  g.fillStyle = colors["--empty"]; g.fillRect(0, 0, p.length * scale, puzzle.width * scale);
+  drawItems(g, p.items, scale, false);
+}
+function drawChart() {
+  const [g, W, H] = prepare($("chart")), left = 36, right = 92, top = 8, bottom = 20, last = Math.max(20, vm.generation());
+  const lo = puzzle.bound - (extent - puzzle.bound) * .06, hi = Math.max(greedy.length, trace[0].median) * 1.01;
+  const x = t => left + t / last * (W - left - right), y = v => top + (hi - v) / (hi - lo) * (H - top - bottom);
+  g.font = "11px system-ui, sans-serif"; g.textBaseline = "middle"; g.lineWidth = 1;
+  const nice = (span, count) => { const raw = span / count, p = 10 ** Math.floor(Math.log10(raw)); return Math.max(1, [1, 2, 5, 10].find(m => m * p >= raw) * p); };
+  const step = nice(hi - lo, 5), across = nice(last, 5);
+  g.strokeStyle = colors["--grid"]; g.fillStyle = colors["--ink2"]; g.textAlign = "right";
+  for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) { g.beginPath(); g.moveTo(left, y(v)); g.lineTo(W - right, y(v)); g.stroke(); g.fillText(v, left - 6, y(v)); }
+  g.textAlign = "center";
+  for (let t = 0; t <= last; t += across) g.fillText(t.toLocaleString(), x(t), H - 7);
+  const now = trace.at(-1), labels = [
+    { v: now.best, text: "best " + now.best, color: colors["--c0"] }, { v: now.median, text: "median " + now.median, color: colors["--c1"] },
+    { v: puzzle.bound, text: puzzle.cut ? "perfect" : "limit", dash: true }, { v: greedy.length, text: "biggest first", dash: true }];
+  for (const l of labels.slice(2)) { g.strokeStyle = colors["--ink2"]; g.lineWidth = 1.5; g.setLineDash([6, 4]); g.beginPath(); g.moveTo(left, y(l.v)); g.lineTo(W - right, y(l.v)); g.stroke(); }
+  g.setLineDash([]);
+  for (const key of ["median", "best"]) {
+    g.strokeStyle = key === "best" ? colors["--c0"] : colors["--c1"]; g.lineWidth = 2; g.lineJoin = "round"; g.beginPath();
+    trace.forEach((p, i) => { if (i) g.lineTo(x(p.t), y(trace[i - 1][key])); g[i ? "lineTo" : "moveTo"](x(p.t), y(p[key])); });
+    g.lineTo(x(vm.generation()), y(now[key])); g.stroke();
+  }
+  labels.sort((a, b) => b.v - a.v);
+  let at = -99;
+  labels.forEach(l => l.y = at = Math.max(y(l.v), at + 14));     // keeps labels from colliding
+  at = H - bottom + 12;
+  [...labels].reverse().forEach(l => l.y = at = Math.min(l.y, at - 14));
+  g.textAlign = "left";
+  for (const l of labels) {
+    if (l.color) { g.fillStyle = l.color; g.beginPath(); g.arc(W - right + 9, l.y, 4, 0, 7); g.fill(); }
+    g.fillStyle = colors["--ink2"]; g.fillText(l.text, W - right + (l.color ? 17 : 5), l.y);
+  }
+}
+function drawPopulation() {
+  const box = $("population"), size = puzzle.size;
+  if (!box.children.length) for (let i = 0; i < THUMBS; i++) { const d = document.createElement("div"); d.append(document.createElement("canvas"), document.createElement("span")); box.append(d); }
+  [...box.children].forEach((d, i) => {
+    const rank = Math.round(i / (THUMBS - 1) * (size - 1)), p = read(rank);
+    drawSmall(d.firstChild, p, widest);
+    d.lastChild.textContent = `#${rank + 1}: ${p.length}`;
+  });
+  $("popText").textContent = `the top ${vm.numElites()} of ${size} survive each generation`;
+}
+function drawStats() {
+  const waste = 100 * (1 - puzzle.area / (best.length * puzzle.width)), t = vm.generation();
+  $("sLength").textContent = best.length;
+  $("sLengthText").textContent = puzzle.cut ? `long; perfect is ${puzzle.bound}` : `long; at least ${puzzle.bound} is needed`;
+  $("sWaste").textContent = waste.toFixed(1) + "%";
+  $("sGen").textContent = t.toLocaleString();
+  $("sTried").textContent = (puzzle.size + t * (puzzle.size - vm.numElites())).toLocaleString();
+  const less = greedy.length - best.length;
+  $("message").textContent = best.length === puzzle.bound ? `Solved: this packing is perfect, found in generation ${trace.find(p => p.best === best.length).t.toLocaleString()}.`
+    : less > 0 ? `${less} shorter than placing the biggest rectangles first.` : less === 0 ? "As good as placing the biggest rectangles first." : `Still ${-less} longer than placing the biggest rectangles first.`;
+}
+
+// ---------------------------------------------------------------- running
+function reset() {
+  const number = (id, low, high) => { const v = Math.max(low, Math.min(high, Math.floor(+$(id).value) || low)); $(id).value = v; return v; };
+  const n = number("items", 4, 100), seed = number("seed", 0, 999999999), size = number("size", 20, 2000), cut = $("kind").value === "cut";
+  trace = []; owed = 0; replayAt = null; thumbsAt = 0;
+  vm.reset(cut ? 1 : 0, n, seed, size, seed);
+  puzzle = { n, size, cut, width: vm.width(), bound: vm.bound() };
+  best = read(0); greedy = read(-1);
+  puzzle.area = best.items.reduce((t, r) => t + r.w * r.h, 0);
+  shown = best.items.map(r => ({ ...r }));
+  extent = Math.max(greedy.length, best.length) * 1.02;
+  widest = Math.max(extent, read(size - 1).length);
+  $("greedyText").textContent = `biggest rectangles first: ${greedy.length} long`;
+  setPlaying(true);
+  const q = new URLSearchParams({ kind: $("kind").value, items: n, seed, size });
+  try { window.history.replaceState(null, "", "?" + q); } catch { }
+}
+function advance(count) {
+  vm.run(count);
+  if (trace.at(-1).best < best.length) { best = read(0); replayAt = null; }
+}
+function frame(now) {
+  requestAnimationFrame(frame);
+  const dt = Math.min(100, now - then || 16), speed = SPEEDS[$("speed").value];
+  then = now;
+  if (playing) {
+    if (best.length === puzzle.bound) setPlaying(false);       // nothing left to find
+    owed = speed === Infinity ? Infinity : Math.min(owed + speed * dt / 1000, 10);
+    const start = performance.now();      // leaves time to draw, however slow the machine
+    while (playing && owed >= 1 && performance.now() - start < 10 && best.length > puzzle.bound) { advance(1); owed--; }
+  }
+  const css = getComputedStyle(document.documentElement);
+  for (const n of NAMES) colors[n] = css.getPropertyValue(n).trim();
+  drawStrip(now, dt);
+  if (now - thumbsAt > 250) { thumbsAt = now; drawChart(); drawSmall($("greedy"), greedy, extent); drawPopulation(); drawStats(); }
+}
+function setPlaying(on) { playing = on; owed = 0; $("play").textContent = on ? "Pause" : "Play"; }
+const showSpeed = () => { const s = SPEEDS[$("speed").value]; owed = 0; $("speedText").textContent = s === Infinity ? "as fast as possible" : `${s} per second`; };
+
+const query = new URLSearchParams(location.search);
+for (const k of ["items", "seed", "size"]) if (query.has(k)) $(k).value = query.get(k);
+if (query.get("kind") === "random") $("kind").value = "random";
+showSpeed();
+$("speed").oninput = showSpeed;
+$("play").onclick = () => setPlaying(!playing);
+$("step").onclick = () => { setPlaying(false); advance(1); thumbsAt = 0; };
+$("replay").onclick = () => { setPlaying(false); replayAt = performance.now(); };
+$("reset").onclick = $("kind").onchange = $("items").onchange = $("seed").onchange = $("size").onchange = reset;
+$("reseed").onclick = () => { $("seed").value = Math.floor(Math.random() * 1e6); reset(); };
+loadVirgil("Packing.wasm", { demo: { progress: (t, best, median) => {
+  const p = trace.at(-1);
+  if (!p || p.best !== best || p.median !== median) trace.push({ t, best, median });
+} } }).then(exports => {
+  vm = exports;
+  reset();
+  requestAnimationFrame(frame);
+}).catch(e => { $("message").textContent = "Could not start: " + e.message; });
+</script>
+</body>
+</html>

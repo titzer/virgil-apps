@@ -1,0 +1,66 @@
+// Copyright 2026 Virgil authors. All rights reserved.
+// See LICENSE for details of Apache 2.0 license.
+
+// The interface between the solver and the web page. The page calls {reset}, then {run}
+// repeatedly, and reads packings out of memory with {view}.
+
+import component demo {
+	// Called after every generation with the shortest and the median length.
+	def progress(generation: int, best: int, median: int);
+}
+
+var e: Evolution;
+var greedy: Packing;
+var buffer: Array<int>;
+
+def main(args: Array<string>) -> int {
+	return 0;
+}
+def reset(isCut: bool, n: int, instanceSeed: int, size: int, seed: int) {
+	var instance = if(isCut, Instances.cut(n, instanceSeed), Instances.random(n, instanceSeed));
+	greedy = Decoder.greedy(instance);
+	e = Evolution.new(instance, size, seed, Strategy.BRKGA);
+	buffer = Array<int>.new(1 + 5 * n);
+	progress();
+}
+def run(generations: int) {
+	for (i < generations) {
+		e.step();
+		progress();
+	}
+}
+def progress() {
+	demo.progress(e.generation, e.best().length, e.population[e.size / 2].decoded.length);
+}
+// Describes the packing that is number {rank} in the population, or the greedy packing if
+// {rank} is negative, as its length, then x, y, w and h of each item, then the order of
+// placement. The result is valid until the next call.
+def view(rank: int) -> Pointer {
+	var p = if(rank < 0, greedy, e.population[rank].decoded), n = p.placed.length;
+	buffer[0] = p.length;
+	for (i < n) {
+		var r = p.placed[i];
+		buffer[1 + 4 * i] = r.x;
+		buffer[2 + 4 * i] = r.y;
+		buffer[3 + 4 * i] = r.w;
+		buffer[4 + 4 * i] = r.h;
+		buffer[1 + 4 * n + i] = p.order[i];
+	}
+	return Pointer.atContents(buffer);
+}
+def isValid(rank: int) -> bool {
+	return (if(rank < 0, greedy, e.population[rank].decoded)).check() == null;
+}
+def generation() -> int { return e.generation; }
+def numElites() -> int { return e.numElites; }
+def width() -> int { return e.instance.width; }
+def bound() -> int { return e.instance.bound; }
+
+export reset;
+export run;
+export view;
+export isValid;
+export generation;
+export numElites;
+export width;
+export bound;

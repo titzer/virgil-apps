@@ -1,0 +1,81 @@
+// Copyright 2026 Virgil authors. All rights reserved.
+// See LICENSE for details of Apache 2.0 license.
+
+// Command-line driver: evolves a packing for a fixed number of generations.
+def main(args: Array<string>) -> int {
+	if (args.length < 5) return usage("");
+	var n = Int.parse(args[1]), instanceSeed = Int.parse(args[2]);
+	var seed = Int.parse(args[3]), generations = Int.parse(args[4]);
+	if (n < 2 || n > 200) return usage("invalid number of items");
+	var instance: Instance;
+	if (Arrays.equal("cut", args[0])) instance = Instances.cut(n, instanceSeed);
+	else if (Arrays.equal("random", args[0])) instance = Instances.random(n, instanceSeed);
+	else return usage("invalid kind of instance");
+	var size = if(args.length > 5, Int.parse(args[5]), 300);
+	if (size < 4 || size > 100000) return usage("invalid population size");
+	var strategy = Strategy.BRKGA;
+	if (args.length > 6) {
+		var found = false;
+		for (s in Strategy) if (Arrays.equal(s.label, args[6])) {
+			strategy = s;
+			found = true;
+		}
+		if (!found) return usage("invalid strategy");
+	}
+
+	var greedy = Decoder.greedy(instance);
+	var e = Evolution.new(instance, size, seed, strategy);
+	System.puts("generation length\n");
+	report(e);
+	for (i < generations) {
+		var before = e.best().length;
+		e.step();
+		if (e.best().length < before) report(e);
+	}
+
+	var p = e.best();
+	for (i in p.order) {
+		var r = p.placed[i];
+		put("item ", i);
+		put(" at ", r.x);
+		put(",", r.y);
+		put(" size ", r.w);
+		put("x", r.h);
+		System.ln();
+	}
+	put("generations=", generations);
+	put(" evaluations=", e.evaluations);
+	put(" length=", p.length);
+	put(if(instance.isOptimal, " optimal=", " bound="), instance.bound);
+	put(" greedy=", greedy.length);
+	System.ln();
+	for (q in [p, greedy]) {
+		var error = q.check();
+		if (error != null) {
+			System.puts("CHECK FAILED: ");
+			System.puts(error);
+			System.ln();
+			return 1;
+		}
+	}
+	System.puts("verified: all items inside the strip without overlap\n");
+	return 0;
+}
+def usage(error: string) -> int {
+	if (error.length > 0) {
+		System.puts("Error: ");
+		System.puts(error);
+		System.ln();
+	}
+	System.puts("Usage: Packing <cut|random> <items> <instance-seed> <seed> <generations> [population=300] [brkga|random]\n");
+	return 1;
+}
+def put(name: string, val: int) {
+	System.puts(name);
+	System.puti(val);
+}
+def report(e: Evolution) {
+	put("", e.generation);
+	put(" ", e.best().length);
+	System.ln();
+}

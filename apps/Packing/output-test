@@ -1,0 +1,25 @@
+generation length
+0 198
+1 185
+item 11 at 0,0 size 41x64
+item 0 at 0,64 size 15x66
+item 8 at 0,130 size 39x45
+item 14 at 0,175 size 39x17
+item 1 at 15,64 size 67x48
+item 15 at 39,112 size 33x49
+item 12 at 39,161 size 22x39
+item 17 at 72,112 size 43x70
+item 7 at 41,0 size 57x56
+item 18 at 61,182 size 53x18
+item 2 at 82,56 size 16x47
+item 16 at 98,0 size 21x64
+item 3 at 98,64 size 35x41
+item 5 at 115,105 size 41x59
+item 19 at 114,182 size 66x13
+item 4 at 115,164 size 42x11
+item 10 at 119,0 size 46x28
+item 9 at 133,28 size 41x70
+item 13 at 157,98 size 28x68
+item 6 at 174,0 size 11x64
+generations=10 evaluations=500 length=185 bound=165 greedy=184
+verified: all items inside the strip without overlap
